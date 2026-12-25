@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>CatCursorWin — 角色動作預覽</title>
+<style>
+  :root {
+    --ground: #eaeaea;
+    --paper: #f6f6f3;
+    --ink: #050505;
+    --text: #4c4c4a;
+    --line: #d4d4d1;
+    --amber: #e9b53a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font: 500 14px/1.4 "Segoe UI", system-ui, sans-serif;
+    padding: 20px 24px 36px;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  h1 { margin: 0; font-size: 20px; font-weight: 700; }
+  .sub { color: var(--text); font-size: 13px; margin-left: 8px; }
+  .coats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 16px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .btn {
+    border: 0;
+    background: var(--paper);
+    color: var(--ink);
+    height: 36px;
+    padding: 0 13px;
+    border-radius: 18px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.12s;
+  }
+  .btn:hover { background: #fff; }
+  .btn[aria-pressed="true"] { background: var(--amber); font-weight: 700; }
+  .btn.primary { background: var(--ink); color: #fff; font-weight: 700; padding: 0 16px; }
+  .btn.primary:hover { background: #2c2c2c; }
+  .dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1px solid rgba(0,0,0,0.2);
+    flex: none;
+  }
+  .player {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 390px;
+    gap: 24px;
+    align-items: start;
+  }
+  .stage-wrap {
+    background: var(--paper);
+    border-radius: 18px;
+    border: 1px solid var(--line);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  #view {
+    width: 100%;
+    height: 410px;
+    display: block;
+    border-radius: 12px;
+    background: radial-gradient(circle at 50% 58%, #ffffff 0%, #f1f1ed 100%);
+  }
+  .transport {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  #scrub {
+    flex: 1;
+    accent-color: var(--ink);
+    cursor: pointer;
+  }
+  #frameLabel {
+    min-width: 78px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    font-size: 13px;
+  }
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .section-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    margin: 0 0 8px;
+    letter-spacing: 0.04em;
+  }
+  .clips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .aim-row {
+    display: flex;
+    gap: 20px;
+    align-items: center;
+  }
+  .dirs {
+    display: grid;
+    grid-template-columns: repeat(3, 36px);
+    gap: 5px;
+  }
+  .dirs .btn { height: 36px; padding: 0; justify-content: center; border-radius: 50%; }
+  .dirs .center { display: grid; place-items: center; }
+  .dirs .center::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #b9b9b6; }
+  .opts { display: flex; flex-direction: column; gap: 10px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .strip-grid {
+    margin-top: 24px;
+    border-top: 1px solid var(--line);
+    padding-top: 18px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
+  }
+  .card {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 8px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .card:hover { background: #fff; border-color: #999; }
+  .card.active { border-color: var(--ink); background: #fff; }
+  .card canvas { width: 132px; height: 112px; display: block; margin: 0 auto; }
+  .card .name { font-size: 12px; font-weight: 700; margin-top: 2px; }
+  @media (max-width: 860px) {
+    .player { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>CatCursorWin 角色動作預覽<span class="sub">含全新鳥類（玄鳳鸚鵡 / 藍知更鳥 / 肥麻雀）</span></h1>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;">
+    <button type="button" class="btn" id="soundBtn">試聽叫聲</button>
+    <button type="button" class="btn primary" id="applyBtn">套用到桌面</button>
+  </div>
+</header>
+
+<div class="coats" id="coats"></div>
+
+<div class="player">
+  <div class="stage-wrap">
+    <canvas id="view"></canvas>
+    <div class="transport">
+      <button type="button" class="btn" id="prevBtn" title="上一幀">‹</button>
+      <button type="button" class="btn" id="playBtn">暫停</button>
+      <button type="button" class="btn" id="nextBtn" title="下一幀">›</button>
+      <input type="range" id="scrub" min="0" max="15" value="0">
+      <span id="frameLabel">1 / 16</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div>
+      <p class="section-title">動作片段 (16 種)</p>
+      <div class="clips" id="clips"></div>
+    </div>
+
+    <div class="aim-row">
+      <div>
+        <p class="section-title">朝向</p>
+        <div class="dirs" id="dirs"></div>
+      </div>
+      <div class="opts">
+        <div>
+          <p class="section-title">速度</p>
+          <div class="row" id="speeds"></div>
+        </div>
+        <div class="row">
+          <button type="button" class="btn" id="bonesBtn" aria-pressed="false">顯示骨架</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="strip-grid" id="cards"></div>
+
+<script src="engine.js"></script>
+<script src="bird.js"></script>
+<script>
+(() => {
+  "use strict";
+
+  const COAT_LIST = [
+    { key: "cockatiel", name: "玄鳳鸚鵡", color: "#F7E58B" },
+    { key: "bluebird",  name: "藍知更鳥", color: "#3E84D6" },
+    { key: "sparrow",   name: "肥麻雀",   color: "#9E6E46" },
+    { key: "black",     name: "黑貓",     color: "#151515" },
+    { key: "orange",    name: "橘條紋貓", color: "#EE8E35" },
+    { key: "dog",       name: "棕狗",     color: "#93603C" },
+    { key: "pug",       name: "巴哥犬",   color: "#D8C2A0" },
+    { key: "dachshund", name: "臘腸狗",   color: "#2D221E" },
+    { key: "hamster",   name: "黃金鼠",   color: "#EDBB72" },
+    { key: "rabbit",    name: "灰兔",     color: "#98A2AF" },
+  ];
+
+  const CLIP_ZH = {
+    idle: "待機", walk: "行走 / 跳躍", run: "奔跑 / 飛行", sit: "坐下",
+    loading: "載入中", lieDown: "趴下", sleep: "睡覺", wake: "醒來",
+    pawLeft: "左爪 / 啄", pawRight: "右爪 / 啄", pawBoth: "雙爪 / 雙翅",
+    spinFall: "暈頭轉向", purr360: "轉圈撒嬌", stretch: "伸懶腰", meow: "叫聲 / 啾啾", roll: "翻滾",
+  };
+  const CLIP_ZH_BIRD = {
+    walk: "跳躍前進", run: "展翅飛行", sit: "蹲坐縮毛", sleep: "毛球鳥睡覺",
+    pawLeft: "啄 + 展開左翅", pawRight: "啄 + 展開右翅", pawBoth: "開心拍翅跳",
+    purr360: "360° 啾啾舞", stretch: "伸翅拉腿", meow: "抬頭啾啾叫", roll: "空中翻滾",
+  };
+
+  const state = {
+    coat: "cockatiel",
+    clip: "run",
+    dir: 6,
+    speed: 1,
+    playing: true,
+    bones: false,
+    clock: 0,
+    frame: 0,
+  };
+
+  const view = document.getElementById("view");
+  const vctx = view.getContext("2d");
+
+  function clipLabel(key) {
+    if (CatRig.animal === "bird" && CLIP_ZH_BIRD[key]) return CLIP_ZH_BIRD[key];
+    return CLIP_ZH[key] || CatClips.clips[key].label;
+  }
+
+  function frameTime(clip, idx) {
+    return clip.loop ? idx / clip.frames : idx / Math.max(1, clip.frames - 1);
+  }
+
+  function renderMain() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = view.getBoundingClientRect();
+    const w = Math.max(200, Math.round(rect.width));
+    const h = Math.max(200, Math.round(rect.height));
+    if (view.width !== w * dpr || view.height !== h * dpr) {
+      view.width = w * dpr;
+      view.height = h * dpr;
+    }
+    vctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    vctx.clearRect(0, 0, w, h);
+
+    CatRig.coat = state.coat;
+    CatClips.animal = CatRig.COATS[state.coat].animal || "cat";
+    const clip = CatClips.clips[state.clip];
+    const t = frameTime(clip, state.frame);
+    const yaw = (state.dir * Math.PI) / 4;
+    const pose = clip.pose(t, yaw);
+    pose.root.yaw += yaw;
+
+    const animalScale = (CatRig.ANIMALS[CatRig.animal] && CatRig.ANIMALS[CatRig.animal].scale) || 1;
+    const drawScale = Math.min(w / 145, h / 120) * 0.92 * animalScale;
+    CatRig.draw(vctx, pose, {
+      x: w * 0.5,
+      y: h * 0.67,
+      scale: drawScale,
+      coat: state.coat,
+      debug: state.bones,
+      view: [0, 0, w, h],
+    });
+
+    const scrub = document.getElementById("scrub");
+    scrub.max = String(clip.frames - 1);
+    scrub.value = String(state.frame);
+    document.getElementById("frameLabel").textContent = `${state.frame + 1} / ${clip.frames}`;
+  }
+
+  function renderCards() {
+    const wrap = document.getElementById("cards");
+    wrap.innerHTML = "";
+    CatRig.coat = state.coat;
+    CatClips.animal = CatRig.COATS[state.coat].animal || "cat";
+    const animalScale = (CatRig.ANIMALS[CatRig.animal] && CatRig.ANIMALS[CatRig.animal].scale) || 1;
+
+    for (const key of CatClips.names) {
+      const card = document.createElement("div");
+      card.className = "card" + (key === state.clip ? " active" : "");
+      card.innerHTML = `<canvas width="264" height="224"></canvas><div class="name">${clipLabel(key)}</div>`;
+      card.onclick = () => {
+        state.clip = key;
+        state.clock = 0;
+        state.frame = 0;
+        syncButtons();
+        renderMain();
+      };
+      wrap.appendChild(card);
+
+      const cv = card.querySelector("canvas");
+      const g = cv.getContext("2d");
+      g.setTransform(2, 0, 0, 2, 0, 0);
+      const t = key === "meow" ? 0.42 : key === "pawLeft" || key === "pawRight" ? 0.28 : key === "run" ? 0.12 : 0.25;
+      const yaw = (state.dir * Math.PI) / 4;
+      const pose = CatClips.clips[key].pose(t, yaw);
+      pose.root.yaw += yaw;
+      CatRig.draw(g, pose, { x: 66, y: 78, scale: 0.96 * animalScale, coat: state.coat, view: [0, 0, 132, 112] });
+    }
+  }
+
+  function syncButtons() {
+    for (const b of document.querySelectorAll("#coats button")) {
+      b.setAttribute("aria-pressed", String(b.dataset.coat === state.coat));
+    }
+    for (const b of document.querySelectorAll("#clips button")) {
+      b.setAttribute("aria-pressed", String(b.dataset.clip === state.clip));
+      b.textContent = clipLabel(b.dataset.clip);
+    }
+    for (const b of document.querySelectorAll("#dirs button")) {
+      b.setAttribute("aria-pressed", String(Number(b.dataset.dir) === state.dir));
+    }
+    for (const b of document.querySelectorAll("#speeds button")) {
+      b.setAttribute("aria-pressed", String(Number(b.dataset.speed) === state.speed));
+    }
+    document.getElementById("bonesBtn").setAttribute("aria-pressed", String(state.bones));
+    document.getElementById("playBtn").textContent = state.playing ? "暫停" : "播放";
+    for (const c of document.querySelectorAll(".card")) {
+      c.classList.toggle("active", c.querySelector(".name").textContent === clipLabel(state.clip));
+    }
+  }
+
+  // Build UI buttons
+  document.getElementById("coats").innerHTML = COAT_LIST.map(c =>
+    `<button type="button" class="btn" data-coat="${c.key}"><span class="dot" style="background:${c.color}"></span>${c.name}</button>`
+  ).join("");
+  document.getElementById("clips").innerHTML = CatClips.names.map(k =>
+    `<button type="button" class="btn" data-clip="${k}">${clipLabel(k)}</button>`
+  ).join("");
+  const dirOrder = [5, 4, 3, 6, null, 2, 7, 0, 1];
+  document.getElementById("dirs").innerHTML = dirOrder.map(d =>
+    d == null
+      ? `<div class="center"></div>`
+      : `<button type="button" class="btn" data-dir="${d}"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(${180 - d * 45}deg)"><path d="M10 16V4M5 9l5-5 5 5"/></svg></button>`
+  ).join("");
+  document.getElementById("speeds").innerHTML = [0.25, 0.5, 1].map(s =>
+    `<button type="button" class="btn" data-speed="${s}">${s}x</button>`
+  ).join("");
+
+  document.getElementById("coats").onclick = (e) => {
+    const b = e.target.closest("[data-coat]");
+    if (!b) return;
+    state.coat = b.dataset.coat;
+    CatRig.coat = state.coat;
+    CatClips.animal = CatRig.COATS[state.coat].animal || "cat";
+    syncButtons();
+    renderMain();
+    renderCards();
+  };
+  document.getElementById("clips").onclick = (e) => {
+    const b = e.target.closest("[data-clip]");
+    if (!b) return;
+    state.clip = b.dataset.clip;
+    state.clock = 0;
+    state.frame = 0;
+    syncButtons();
+    renderMain();
+  };
+  document.getElementById("dirs").onclick = (e) => {
+    const b = e.target.closest("[data-dir]");
+    if (!b) return;
+    state.dir = Number(b.dataset.dir);
+    syncButtons();
+    renderMain();
+    renderCards();
+  };
+  document.getElementById("speeds").onclick = (e) => {
+    const b = e.target.closest("[data-speed]");
+    if (!b) return;
+    state.speed = Number(b.dataset.speed);
+    syncButtons();
+  };
+  document.getElementById("bonesBtn").onclick = () => { state.bones = !state.bones; syncButtons(); renderMain(); };
+  document.getElementById("playBtn").onclick = () => { state.playing = !state.playing; syncButtons(); };
+  document.getElementById("prevBtn").onclick = () => {
+    state.playing = false;
+    const clip = CatClips.clips[state.clip];
+    state.frame = (state.frame - 1 + clip.frames) % clip.frames;
+    syncButtons();
+    renderMain();
+  };
+  document.getElementById("nextBtn").onclick = () => {
+    state.playing = false;
+    const clip = CatClips.clips[state.clip];
+    state.frame = (state.frame + 1) % clip.frames;
+    syncButtons();
+    renderMain();
+  };
+  document.getElementById("scrub").oninput = (e) => {
+    state.playing = false;
+    state.frame = Number(e.target.value);
+    syncButtons();
+    renderMain();
+  };
+
+  let ac = null;
+  document.getElementById("soundBtn").onclick = () => {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!ac) ac = new AC();
+    if (ac.state !== "running") ac.resume();
+    if (CatRig.animal === "bird" && window.BirdAudio) {
+      BirdAudio.chirp(ac, ac.destination, state.coat, 1);
+    } else if (window.CatAudioData && CatAudioData.voices[CatRig.animal]) {
+      const list = CatAudioData.voices[CatRig.animal].loud;
+      const name = list[Math.floor(Math.random() * list.length)];
+      const bin = atob(CatAudioData[name]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      ac.decodeAudioData(arr.buffer, (b) => {
+        const s = ac.createBufferSource();
+        s.buffer = b;
+        s.connect(ac.destination);
+        s.start();
+      });
+    }
+  };
+
+  document.getElementById("applyBtn").onclick = () => {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage({ type: "selectCoat", coat: state.coat });
+    }
+  };
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener("message", (e) => {
+      const msg = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+      if (msg && msg.type === "setCoat" && CatRig.COATS[msg.coat]) {
+        state.coat = msg.coat;
+        CatRig.coat = state.coat;
+        CatClips.animal = CatRig.COATS[state.coat].animal || "cat";
+        syncButtons();
+        renderMain();
+        renderCards();
+      }
+    });
+  }
+
+  // Expose helper for automated visual inspection
+  window.__preview = { state, renderMain, renderCards, syncButtons };
+
+  CatRig.coat = state.coat;
+  CatClips.animal = "bird";
+  syncButtons();
+  renderMain();
+  renderCards();
+
+  let last = 0;
+  function tick(now) {
+    requestAnimationFrame(tick);
+    const dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
+    last = now;
+    if (state.playing) {
+      const clip = CatClips.clips[state.clip];
+      state.clock += dt * state.speed;
+      const frac = clip.loop ? (state.clock / clip.duration) % 1 : Math.min(0.999, (state.clock / clip.duration) % 1);
+      const nextFrame = Math.floor(frac * clip.frames);
+      if (nextFrame !== state.frame) {
+        state.frame = nextFrame;
+        renderMain();
+      }
+    }
+  }
+  requestAnimationFrame(tick);
+  window.addEventListener("resize", renderMain);
+})();
+</script>
+</body>
+</html>

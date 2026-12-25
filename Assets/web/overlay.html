@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>CatCursorWin Overlay</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    user-select: none;
+    pointer-events: none;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    background: transparent !important;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script src="engine.js"></script>
+<script src="bird.js"></script>
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d", { alpha: true });
+  const SIN_E = Math.sin(CatRig.ELEVATION);
+  const COS_E = Math.cos(CatRig.ELEVATION);
+  const TAU = Math.PI * 2;
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+  let width = 1280;
+  let height = 720;
+  let dpr = 1;
+
+  const state = {
+    coat: "cockatiel",
+    scale: 1.0,
+    sound: true,
+    mode: "follow", // "follow" | "tight"
+    yarn: false,
+    loading: false,
+    paused: false,
+  };
+
+  function resize() {
+    width = Math.max(1, window.innerWidth);
+    height = Math.max(1, window.innerHeight);
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (ctrl) ctrl.setBounds(width, height);
+    if (yarn) yarn.setBounds(width, height, state.scale);
+  }
+
+  function effectiveScale() {
+    const animalScale = (CatRig.ANIMALS[CatRig.animal] && CatRig.ANIMALS[CatRig.animal].scale) || 1;
+    return state.scale * animalScale;
+  }
+
+  function applyCoat(coatKey) {
+    if (!CatRig.COATS[coatKey]) coatKey = "cockatiel";
+    state.coat = coatKey;
+    CatRig.coat = coatKey;
+    CatClips.animal = CatRig.COATS[coatKey].animal || "cat";
+    if (ctrl) ctrl.setScale(effectiveScale());
+    audio.swap();
+  }
+
+  // Unified Audio Manager (original MP3 buffers + procedural BirdAudio)
+  const audio = (() => {
+    const bufs = {};
+    const active = {};
+    const lastPlay = {};
+    let ac = null;
+    let master = null;
+    let sleepStart = -1e9;
+    let loaded = false;
+
+    function ensure() {
+      if (!state.sound) return null;
+      if (!ac) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ac = new AC();
+        master = ac.createGain();
+        master.gain.value = 0.72;
+        master.connect(ac.destination);
+      }
+      if (ac.state !== "running") {
+        const p = ac.resume();
+        if (p && p.catch) p.catch(() => {});
+      }
+      if (!loaded && window.CatAudioData) {
+        loaded = true;
+        for (const k in CatAudioData) {
+          if (typeof CatAudioData[k] !== "string") continue;
+          try {
+            const bin = atob(CatAudioData[k]);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            ac.decodeAudioData(arr.buffer, (b) => { bufs[k] = b; }, () => {});
+          } catch {}
+        }
+      }
+      return ac;
+    }
+
+    const rate = () => (state.coat === "orange" ? 0.88 : state.coat === "black" ? 1.06 : 1);
+    const voice = () => {
+      const voices = (window.CatAudioData && CatAudioData.voices) || {};
+      return voices[CatRig.animal] || voices.cat;
+    };
+
+    function playBuf(name, opts = {}) {
+      const c = ensure();
+      if (!c || c.state !== "running" || !bufs[name]) return null;
+      const now = c.currentTime;
+      const group = opts.group || name;
+      if (now - (lastPlay[group] || -9) < (opts.gap || 0.06)) return null;
+      lastPlay[group] = now;
+      const s = c.createBufferSource();
+      const g = c.createGain();
+      s.buffer = bufs[name];
+      s.playbackRate.value = (opts.rate || 1) * (1 + (Math.random() - 0.5) * (opts.vary || 0.08));
+      g.gain.value = opts.gain == null ? 0.85 : opts.gain;
+      s.connect(g);
+      g.connect(master);
+      s.start(now);
+      return { s, g };
+    }
+
+    function setLoop(name, on, opts = {}) {
+      if (!name || !ac || !master) return;
+      const cur = active[name];
+      const now = ac.currentTime;
+      if (on && state.sound && bufs[name]) {
+        if (cur) return;
+        const loopDef = (CatAudioData.loops && CatAudioData.loops[name]) || [0, bufs[name].duration];
+        const s = ac.createBufferSource();
+        const g = ac.createGain();
+        s.buffer = bufs[name];
+        s.loop = true;
+        s.loopStart = loopDef[0];
+        s.loopEnd = loopDef[1];
+        s.playbackRate.value = opts.rate || 1;
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(opts.gain == null ? 0.55 : opts.gain, now + (opts.fade || 0.35));
+        s.connect(g);
+        g.connect(master);
+        s.start(now);
+        active[name] = { s, g };
+      } else if (cur) {
+        delete active[name];
+        try {
+          cur.g.gain.cancelScheduledValues(now);
+          cur.g.gain.setValueAtTime(Math.max(0.0001, cur.g.gain.value), now);
+          cur.g.gain.linearRampToValueAtTime(0.0001, now + (opts.out || 0.3));
+          cur.s.stop(now + (opts.out || 0.3) + 0.05);
+        } catch {}
+      }
+    }
+
+    function stopAll() {
+      for (const k in active) setLoop(k, false, { out: 0.1 });
+    }
+
+    function meow(loud = 1) {
+      const c = ensure();
+      if (!c) return;
+      if (CatRig.animal === "bird" && window.BirdAudio) {
+        BirdAudio.chirp(c, master, state.coat, loud);
+        return;
+      }
+      const v = voice();
+      if (!v) return;
+      const list = loud > 0.35 ? v.loud : v.soft;
+      const pick = list[Math.floor(Math.random() * list.length)];
+      playBuf(pick, { group: "meow", rate: rate(), gain: loud > 0.35 ? 0.9 : 0.65, gap: 0.15 });
+    }
+
+    function paw(side) {
+      const c = ensure();
+      if (!c) return;
+      if (CatRig.animal === "bird" && window.BirdAudio) {
+        BirdAudio.flap(c, master, side === "both");
+        return;
+      }
+      playBuf(side === "both" ? "pats" : "pat", { group: "pat", vary: 0.16, gain: 0.72 });
+    }
+
+    function change(next, prev) {
+      if (!state.sound) return;
+      const c = ensure();
+      if (!c) return;
+      if (CatRig.animal === "bird" && window.BirdAudio) {
+        if (next === "purr360") BirdAudio.trill(c, master, state.coat);
+        if (next === "sleep") BirdAudio.sleepPeep(c, master);
+        if (next === "spinFall") BirdAudio.flap(c, master, true);
+        return;
+      }
+      if (next === "stretch") playBuf("rub", { group: "rub", gain: 0.7 });
+      else if (prev === "stretch" && next !== "spinFall") playBuf("drop", { group: "drop", gain: 0.7 });
+      if (next === "spinFall") playBuf("fall", { group: "fall", vary: 0, gain: 0.75 });
+      if (next === "sleep") sleepStart = performance.now();
+    }
+
+    function frame(st) {
+      if (!ac) return;
+      if (CatRig.animal === "bird" || !state.sound) {
+        stopAll();
+        return;
+      }
+      const v = voice();
+      if (!v) return;
+      setLoop(v.happy, st === "purr360", { rate: rate(), fade: 0.35, out: 0.55 });
+      setLoop("roll", st === "roll", { fade: 0.08, out: 0.12 });
+      setLoop(v.sleep, st === "sleep" && performance.now() - sleepStart < 14000, { rate: rate(), fade: 1.0, out: 1.2 });
+    }
+
+    function swap() {
+      stopAll();
+    }
+
+    return { meow, paw, change, frame, swap, stopAll, ensure };
+  })();
+
+  // Optional playful Yarn Ball physics
+  const yarn = (() => {
+    const b = { x: 0, z: 0, y: 0, vx: 0, vz: 0, vy: 0, r: 18, tail: [], m: [0.8, 0.36, 0.48, -0.6, 0.48, 0.64, 0, -0.8, 0.6] };
+    const bounds = { x0: 40, x1: 1200, z0: 60, z1: 800 };
+    const arcs = [];
+    for (let t = 0; t < 3; t++) {
+      for (const q of [1, -1]) {
+        for (let m = -2; m <= 2; m++) {
+          const p = (t + 1) % 3;
+          const j = m * 0.27;
+          const u = Math.sqrt(1 - j * j);
+          const pts = [];
+          for (let i = -9; i <= 9; i++) {
+            const k = (i / 9) * 0.86;
+            const n = [0, 0, 0];
+            n[p] = j;
+            n[t] = q * u * Math.cos(k);
+            n[3 - t - p] = u * Math.sin(k);
+            if (Math.abs(n[t]) >= Math.max(Math.abs(n[p]), Math.abs(n[3 - t - p])) - 0.03) pts.push(n);
+          }
+          if (pts.length > 1) arcs.push(pts);
+        }
+      }
+    }
+    let inited = false;
+    function setBounds(w, h, scale) {
+      b.r = 16 * Math.max(0.75, scale);
+      bounds.x0 = b.r + 24;
+      bounds.x1 = Math.max(bounds.x0 + 40, w - b.r - 24);
+      bounds.z0 = (b.r + 60) / COS_E;
+      bounds.z1 = Math.max(bounds.z0 + 40, (h - b.r - 48) / COS_E);
+      if (!inited) {
+        inited = true;
+        b.x = w * 0.68;
+        b.z = (h * 0.62) / COS_E;
+        b.tail = [];
+        for (let i = 0; i < 14; i++) {
+          b.tail.push({ x: b.x + b.r * 0.2 + i * b.r * 0.2, z: b.z + b.r * 0.4 + Math.sin(i * 0.62) * b.r * 0.35 });
+        }
+      }
+      b.x = clamp(b.x, bounds.x0, bounds.x1);
+      b.z = clamp(b.z, bounds.z0, bounds.z1);
+    }
+    function spin(dx, dz) {
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) return;
+      const ang = len / b.r;
+      const ax = dz / len;
+      const az = -dx / len;
+      const c = Math.cos(ang), s = Math.sin(ang), k = 1 - c;
+      const R = [
+        k * ax * ax + c, -s * az, k * ax * az,
+        s * az, c, -s * ax,
+        k * ax * az, s * ax, k * az * az + c,
+      ];
+      const next = [];
+      for (let r = 0; r < 3; r++) {
+        for (let col = 0; col < 3; col++) {
+          next.push(R[r * 3] * b.m[col] + R[r * 3 + 1] * b.m[3 + col] + R[r * 3 + 2] * b.m[6 + col]);
+        }
+      }
+      b.m = next;
+    }
+    function kick(vx, vz, vy = 190) {
+      b.vx += vx;
+      b.vz += vz;
+      b.vy = Math.max(b.vy, vy);
+      const spd = Math.hypot(b.vx, b.vz);
+      if (spd > 1400) { b.vx *= 1400 / spd; b.vz *= 1400 / spd; }
+    }
+    function center2d() {
+      return { x: b.x, y: b.z * COS_E - (b.y + b.r) * SIN_E };
+    }
+    function hitTest(px, py) {
+      const c = center2d();
+      return Math.hypot(px - c.x, py - c.y) <= b.r + 16;
+    }
+    function update(dt) {
+      const spd = Math.hypot(b.vx, b.vz);
+      if (spd > 0.1) {
+        const ns = Math.max(0, spd * Math.exp(-1.05 * dt) - 42 * dt);
+        b.vx *= ns / spd;
+        b.vz *= ns / spd;
+        const dx = b.vx * dt;
+        const dz = b.vz * dt;
+        b.x += dx;
+        b.z += dz;
+        spin(dx, dz);
+        if (b.x < bounds.x0 && b.vx < 0) { b.x = bounds.x0; b.vx = Math.abs(b.vx) * 0.72; }
+        if (b.x > bounds.x1 && b.vx > 0) { b.x = bounds.x1; b.vx = -Math.abs(b.vx) * 0.72; }
+        if (b.z < bounds.z0 && b.vz < 0) { b.z = bounds.z0; b.vz = Math.abs(b.vz) * 0.72; }
+        if (b.z > bounds.z1 && b.vz > 0) { b.z = bounds.z1; b.vz = -Math.abs(b.vz) * 0.72; }
+      }
+      if (b.y > 0 || b.vy > 0) {
+        b.vy -= 1400 * dt;
+        b.y += b.vy * dt;
+        if (b.y <= 0) { b.y = 0; b.vy = b.vy < -90 ? -b.vy * 0.42 : 0; }
+      }
+      let px = b.x, pz = b.z, seg = b.r * 0.55;
+      for (let i = 0; i < b.tail.length; i++) {
+        const pt = b.tail[i];
+        const dx = pt.x - px, dz = pt.z - pz;
+        const d = Math.hypot(dx, dz) || 1;
+        if (d > seg) {
+          const nx = dx / d, nz = dz / d;
+          const wave = Math.min(d - seg, seg) * 0.45 * Math.sin(i * 0.75);
+          pt.x = px + nx * seg - nz * wave;
+          pt.z = pz + nz * seg + nx * wave;
+        }
+        px = pt.x; pz = pt.z; seg = b.r * 0.24;
+      }
+    }
+    function trace(g, pts) {
+      g.beginPath();
+      g.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length - 1; i++) {
+        g.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) * 0.5, (pts[i].y + pts[i + 1].y) * 0.5);
+      }
+      const last = pts[pts.length - 1];
+      g.lineTo(last.x, last.y);
+    }
+    function draw(g) {
+      const r = b.r;
+      const c = center2d();
+      g.save();
+      g.lineCap = g.lineJoin = "round";
+      // Shadow
+      g.fillStyle = "rgba(0,0,0,0.035)";
+      const sx = b.x + r * 0.45 + b.y * 0.3;
+      const sy = b.z * COS_E + r * 0.1;
+      for (let i = 0; i < 5; i++) {
+        const sr = r * (1.2 - i * 0.14);
+        g.beginPath();
+        g.ellipse(sx, sy, sr, sr * COS_E, 0, 0, TAU);
+        g.fill();
+      }
+      // String + ball sticker outline
+      const pts = [{ x: b.x, y: b.z * COS_E - 2 }].concat(b.tail.map(p => ({ x: p.x, y: p.z * COS_E - 1.5 })));
+      trace(g, pts);
+      g.strokeStyle = "#F6F6F3";
+      g.lineWidth = r * 0.14 + 5;
+      g.stroke();
+      g.beginPath();
+      g.arc(c.x, c.y, r + 3.2, 0, TAU);
+      g.fillStyle = "#F6F6F3";
+      g.fill();
+      // Amber yarn body
+      trace(g, pts);
+      g.strokeStyle = "#E9B53A";
+      g.lineWidth = r * 0.14;
+      g.stroke();
+      g.beginPath();
+      g.arc(c.x, c.y, r, 0, TAU);
+      g.fillStyle = "#E9B53A";
+      g.fill();
+      g.clip();
+      g.strokeStyle = "#B98717";
+      g.lineWidth = Math.max(1.2, r * 0.085);
+      g.beginPath();
+      const M = b.m;
+      for (const arc of arcs) {
+        let down = false;
+        for (const u of arc) {
+          const x = M[0] * u[0] + M[1] * u[1] + M[2] * u[2];
+          const y = M[3] * u[0] + M[4] * u[1] + M[5] * u[2];
+          const z = M[6] * u[0] + M[7] * u[1] + M[8] * u[2];
+          if (z > -0.1) {
+            const px = c.x + x * r;
+            const py = c.y - y * r;
+            if (!down) { g.moveTo(px, py); down = true; } else g.lineTo(px, py);
+          } else down = false;
+        }
+      }
+      g.stroke();
+      g.restore();
+    }
+    return { b, setBounds, kick, hitTest, update, draw };
+  })();
+
+  // Create controller
+  const ctrl = CatController.create({
+    x: window.innerWidth * 0.5,
+    y: window.innerHeight * 0.5,
+    scale: effectiveScale(),
+    reducedMotion: false,
+  });
+
+  // Save default follow tuning so we can switch between "follow" and "tight"
+  const baseTune = {
+    offset: CatController.TUNE.offset,
+    follow: CatController.TUNE.follow,
+    walkOn: CatController.TUNE.walkOn,
+  };
+
+  let petState = "idle";
+  let lastPointer = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 };
+  let lastPet = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 };
+
+  ctrl.on("state", (e) => {
+    const prev = petState;
+    petState = e.state;
+    audio.change(e.state, prev);
+  });
+  ctrl.on("meow", (e) => audio.meow(e.loud == null ? 1 : e.loud));
+  ctrl.on("hit", (e) => {
+    audio.paw(e.side);
+    if (state.yarn && yarn.hitTest(lastPointer.x, lastPointer.y)) {
+      const dx = yarn.b.x - lastPet.x;
+      const dz = yarn.b.z - lastPet.y / COS_E;
+      const d = Math.hypot(dx, dz) || 1;
+      yarn.kick((dx / d) * 760, (dz / d) * 760, 220);
+    }
+  });
+
+  function applyMode(mode) {
+    state.mode = mode === "tight" ? "tight" : "follow";
+    if (state.mode === "tight") {
+      CatController.TUNE.offset = 6;
+      CatController.TUNE.follow = 0.04;
+      CatController.TUNE.walkOn = 18;
+    } else {
+      CatController.TUNE.offset = baseTune.offset;
+      CatController.TUNE.follow = baseTune.follow;
+      CatController.TUNE.walkOn = baseTune.walkOn;
+    }
+  }
+
+  function handleHostMessage(raw) {
+    const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!msg || !msg.type) return;
+
+    switch (msg.type) {
+      case "move": {
+        if (state.paused) return;
+        const x = msg.nx * width;
+        const y = msg.ny * height;
+        lastPointer.x = x;
+        lastPointer.y = y;
+        ctrl.pointerMove(x, y, msg.ts || performance.now());
+        break;
+      }
+      case "click": {
+        if (state.paused) return;
+        const x = msg.nx * width;
+        const y = msg.ny * height;
+        lastPointer.x = x;
+        lastPointer.y = y;
+        audio.ensure();
+        ctrl.press(msg.side || "left", x, y, msg.ts || performance.now());
+        if (state.yarn && yarn.hitTest(x, y)) {
+          const dx = yarn.b.x - lastPet.x;
+          const dz = yarn.b.z - lastPet.y / COS_E;
+          const d = Math.hypot(dx, dz) || 1;
+          yarn.kick((dx / d) * 620, (dz / d) * 620, 240);
+        }
+        break;
+      }
+      case "wheel": {
+        if (state.paused) return;
+        ctrl.scroll(msg.dx || 0, msg.dy || 0, msg.ts || performance.now());
+        break;
+      }
+      case "config": {
+        if (msg.coat) applyCoat(msg.coat);
+        if (typeof msg.scale === "number") {
+          state.scale = clamp(msg.scale, 0.4, 2.5);
+          ctrl.setScale(effectiveScale());
+          yarn.setBounds(width, height, state.scale);
+        }
+        if (typeof msg.sound === "boolean") {
+          state.sound = msg.sound;
+          if (!state.sound) audio.stopAll();
+        }
+        if (msg.mode) applyMode(msg.mode);
+        if (typeof msg.yarn === "boolean") {
+          state.yarn = msg.yarn;
+          if (state.yarn) yarn.setBounds(width, height, state.scale);
+        }
+        if (typeof msg.loading === "boolean") {
+          state.loading = msg.loading;
+          ctrl.setLoading(state.loading);
+        }
+        if (typeof msg.paused === "boolean") {
+          state.paused = msg.paused;
+          if (state.paused) {
+            audio.stopAll();
+            ctx.clearRect(0, 0, width, height);
+          }
+        }
+        break;
+      }
+      case "action": {
+        if (state.paused) return;
+        audio.ensure();
+        if (msg.name === "meow") ctrl.meow(1);
+        else if (msg.name === "wake") ctrl.trigger("wake");
+        else if (msg.name) ctrl.trigger(msg.name);
+        break;
+      }
+    }
+  }
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener("message", (e) => handleHostMessage(e.data));
+  }
+
+  // Expose helper for local debugging
+  window.__catOverlay = { applyCoat, handleHostMessage, ctrl, state };
+
+  applyCoat(state.coat);
+  resize();
+  window.addEventListener("resize", resize);
+
+  let lastTs = 0;
+  function loop(now) {
+    requestAnimationFrame(loop);
+    const dt = lastTs ? Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000)) : 1 / 60;
+    lastTs = now;
+
+    if (state.paused) {
+      ctx.clearRect(0, 0, width, height);
+      return;
+    }
+
+    ctx.clearRect(0, 0, width, height);
+    const f = ctrl.update(dt, now);
+    lastPet.x = f.x;
+    lastPet.y = f.y;
+    audio.frame(petState);
+
+    if (state.yarn) {
+      yarn.update(dt);
+      // Gentle pet bump into yarn ball
+      const petZ = f.y / COS_E;
+      const dx = yarn.b.x - f.x;
+      const dz = yarn.b.z - petZ;
+      const dist = Math.hypot(dx, dz);
+      const minDist = yarn.b.r + 36 * state.scale;
+      if (dist > 0.1 && dist < minDist) {
+        yarn.kick((dx / dist) * 280 * dt * 10, (dz / dist) * 280 * dt * 10, 40);
+      }
+    }
+
+    const yarnInFront = state.yarn && yarn.b.z * COS_E > f.y;
+    if (state.yarn && !yarnInFront) yarn.draw(ctx);
+
+    CatRig.draw(ctx, f.pose, {
+      x: f.x,
+      y: f.y,
+      scale: f.scale,
+      coat: state.coat,
+      view: [0, 0, width, height],
+    });
+
+    if (state.yarn && yarnInFront) yarn.draw(ctx);
+  }
+
+  requestAnimationFrame(loop);
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.postMessage({ type: "ready" });
+  }
+})();
+</script>
+</body>
+</html>
